@@ -26,7 +26,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # pin@v0.17.0
+      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
           mode: block
 
@@ -70,7 +70,7 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # pin@v0.17.0
+      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
           mode: block
           container_policy: unsafe_preserve
@@ -123,7 +123,7 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # pin@v0.17.0
+      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
           mode: block
 
@@ -144,7 +144,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # pin@v0.17.0
+      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
           mode: block
 
@@ -180,7 +180,7 @@ jobs:
       attestations: read
       contents: read
     steps:
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # pin@v0.17.0
+      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
           mode: block
 
