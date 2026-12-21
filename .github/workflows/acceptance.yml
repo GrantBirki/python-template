@@ -20,6 +20,8 @@ jobs:
     name: acceptance (${{ matrix.mode }}, ${{ matrix.port_test }})
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    env:
+      DOCKER_IMAGE_STORE: docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
     strategy:
       fail-fast: false
       matrix:
@@ -34,14 +36,16 @@ jobs:
             port_test: published
 
     steps:
-      - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
+      - uses: openai/fence@2dd7b4c7420d64d095ece1dd4e48a7bab13c5484 # temporary test candidate
         with:
           mode: ${{ matrix.mode }}
           container_policy: ${{ matrix.policy }}
+          invocation_id: port-publishing
           allowlist: |
             registry-1.docker.io
             auth.docker.io
             production.cloudfront.docker.com
+            ${{ env.DOCKER_IMAGE_STORE }}
             cidr 172.17.0.0/16 tcp 8000
 
       - name: checkout
@@ -57,7 +61,14 @@ jobs:
           python-version-file: .python-version
           check-latest: false
 
+      - name: Check Docker image storage even on a cache hit
+        run: |
+          # A private bucket can return 403. This checks DNS and TLS only.
+          curl -q --silent --head --connect-timeout 5 --max-time 10 --output /dev/null "https://$DOCKER_IMAGE_STORE/"
+          echo "Docker image storage reachable"
+
       - name: acceptance
         env:
+          PORT_MODE: ${{ matrix.mode }}
           PORT_TEST: ${{ matrix.port_test }}
         run: script/acceptance

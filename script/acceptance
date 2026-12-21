@@ -11,7 +11,16 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-image_tag="$($HERE/docker-build | tail -n 1)"
+if [[ -n "${PORT_TEST:-}" ]]; then
+  # A registry error can include a signed download URL.
+  if ! image_tag="$("$HERE/docker-build" 2>/dev/null | tail -n 1)"; then
+    echo "Container image build failed" >&2
+    exit 1
+  fi
+else
+  image_tag="$("$HERE/docker-build" | tail -n 1)"
+fi
+
 container_name="python-template-acceptance-$$"
 cleanup() {
   docker rm -f "$container_name" >/dev/null 2>&1 || true
@@ -91,10 +100,45 @@ assert headers["allow"] == "GET"
 PYTHON
 
 if [[ -n "${PORT_TEST:-}" ]]; then
-  # Keep the same container alive across multiple periodic checks.
+  # Verify that two new checks finish while the same service is running.
   for phase in start end; do
     if [[ "$phase" == end ]]; then
-      sleep 15
+      "$BOOTSTRAP_PYTHON_BIN" -I - "$PORT_MODE" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+import time
+
+sys.excepthook = lambda *_: print("Verification evidence unavailable", file=sys.stderr)
+runtime = Path("/run/fence/port-publishing")
+mode = sys.argv[1]
+expected = {
+    "mode": mode,
+    "sudo_status": {"block": "disabled_verified", "audit": "preserved_verified"}[mode],
+    "container_status": "preserved_unsafe" if mode == "block" else "preserved_verified",
+    "network_verification_status": "verified",
+    "critical_findings": [],
+}
+resident = json.loads((runtime / "ready.json").read_bytes())["resident_health"]["resident_pid"]
+first = None
+deadline = time.monotonic() + 35
+while time.monotonic() < deadline:
+    report = json.loads((runtime / "report.json").read_bytes())
+    health = report["resident_health"]
+    if any(report[key] != value for key, value in expected.items()) or report["protection_available"] is not False:
+        raise SystemExit("Container verification failed")
+    if health["resident_pid"] != resident or health["status"] != "healthy":
+        raise SystemExit("Container verification failed")
+    sequence = health["verification_sequence"]
+    if first is None:
+        first = sequence
+    elif sequence >= first + 2:
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("Container verification timed out")
+print("Verified two checks with the service running")
+PYTHON
     fi
     [[ "$(docker inspect --format '{{.State.Running}}' "$container_name")" == true ]]
     hint=unpublished
