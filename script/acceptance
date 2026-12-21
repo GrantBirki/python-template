@@ -18,15 +18,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run --detach --platform linux/amd64 --name "$container_name" --read-only --tmpfs /tmp --publish 127.0.0.1::8000 "$image_tag" >/dev/null
+publish=(--publish 127.0.0.1::8000)
+client=("$BOOTSTRAP_PYTHON_BIN")
+if [[ "${PORT_TEST:-}" == internal ]]; then
+  publish=()
+  client=(docker exec -i "$container_name" /opt/venv/bin/python)
+fi
+
+docker run --detach --platform linux/amd64 --name "$container_name" --read-only --tmpfs /tmp "${publish[@]}" "$image_tag" >/dev/null
 for python_bin in /usr/local/bin/python /opt/venv/bin/python; do
   docker exec "$container_name" "$python_bin" -c 'import importlib.util; assert importlib.util.find_spec("pip") is None; assert importlib.util.find_spec("ensurepip") is None'
 done
 
-port="$(docker port "$container_name" 8000/tcp | sed 's/.*://')"
+if [[ "${PORT_TEST:-}" == internal ]]; then
+  bindings="$(docker port "$container_name")"
+  [[ -z "$bindings" ]]
+  port=8000
+else
+  port="$(docker port "$container_name" 8000/tcp | sed 's/.*://')"
+fi
 base_url="http://127.0.0.1:$port"
 
-"$BOOTSTRAP_PYTHON_BIN" - "$base_url" <<'PYTHON'
+"${client[@]}" - "$base_url" <<'PYTHON'
 import json
 import sys
 import time
@@ -76,6 +89,30 @@ status, headers, body = request("/health", method="POST")
 assert status == 405 and body == {"error": "method not allowed"}
 assert headers["allow"] == "GET"
 PYTHON
+
+if [[ -n "${PORT_TEST:-}" ]]; then
+  # Keep the same container alive across multiple periodic checks.
+  for phase in start end; do
+    if [[ "$phase" == end ]]; then
+      sleep 15
+    fi
+    [[ "$(docker inspect --format '{{.State.Running}}' "$container_name")" == true ]]
+    hint=unpublished
+    if [[ "$PORT_TEST" == published ]]; then
+      # A matching command line is a diagnostic hint only. Never print it.
+      hint=unconfirmed
+      if ps -ww -C docker-proxy -o args= 2>/dev/null |
+        awk -v port="$port" '
+          $1 ~ /(^|\/)docker-proxy$/ && $2 == "-proto" && $3 == "tcp" &&
+          $6 == "-host-port" && $7 == port && $NF == "-use-listen-fd" { matches++ }
+          END { exit matches != 1 }
+        '; then
+        hint=matched
+      fi
+    fi
+    printf 'phase=%s publisher_hint=%s\n' "$phase" "$hint"
+  done
+fi
 
 logs="$(docker logs "$container_name" 2>&1)"
 if [[ "$logs" != *"request_id=acceptance-request"* ]]; then

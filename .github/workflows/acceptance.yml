@@ -17,12 +17,27 @@ cache-mode: none
 
 jobs:
   acceptance:
+    name: acceptance (${{ matrix.mode }}, ${{ matrix.port_test }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: block
+            port_test: internal
+            policy: unsafe_preserve
+          - mode: block
+            port_test: published
+            policy: unsafe_preserve
+          - mode: audit
+            port_test: published
+
     steps:
       - uses: openai/fence@18976ccaadd8b5f75a4cd02c9a5a7bd9d565db9b # pin@v0.18.0
         with:
-          mode: block
-          container_policy: unsafe_preserve
+          mode: ${{ matrix.mode }}
+          container_policy: ${{ matrix.policy }}
           allowlist: |
             registry-1.docker.io
             auth.docker.io
@@ -43,4 +58,6 @@ jobs:
           check-latest: false
 
       - name: acceptance
+        env:
+          PORT_TEST: ${{ matrix.port_test }}
         run: script/acceptance
