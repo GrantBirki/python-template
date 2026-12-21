@@ -11,22 +11,44 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-image_tag="$($HERE/docker-build | tail -n 1)"
+if [[ -n "${PORT_TEST:-}" ]]; then
+  # A registry error can include a signed download URL.
+  if ! image_tag="$("$HERE/docker-build" 2>/dev/null | tail -n 1)"; then
+    echo "Container image build failed" >&2
+    exit 1
+  fi
+else
+  image_tag="$("$HERE/docker-build" | tail -n 1)"
+fi
+
 container_name="python-template-acceptance-$$"
 cleanup() {
   docker rm -f "$container_name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-docker run --detach --platform linux/amd64 --name "$container_name" --read-only --tmpfs /tmp --publish 127.0.0.1::8000 "$image_tag" >/dev/null
+publish=(--publish 127.0.0.1::8000)
+client=("$BOOTSTRAP_PYTHON_BIN")
+if [[ "${PORT_TEST:-}" == internal ]]; then
+  publish=()
+  client=(docker exec -i "$container_name" /opt/venv/bin/python)
+fi
+
+docker run --detach --platform linux/amd64 --name "$container_name" --read-only --tmpfs /tmp "${publish[@]}" "$image_tag" >/dev/null
 for python_bin in /usr/local/bin/python /opt/venv/bin/python; do
   docker exec "$container_name" "$python_bin" -c 'import importlib.util; assert importlib.util.find_spec("pip") is None; assert importlib.util.find_spec("ensurepip") is None'
 done
 
-port="$(docker port "$container_name" 8000/tcp | sed 's/.*://')"
+if [[ "${PORT_TEST:-}" == internal ]]; then
+  bindings="$(docker port "$container_name")"
+  [[ -z "$bindings" ]]
+  port=8000
+else
+  port="$(docker port "$container_name" 8000/tcp | sed 's/.*://')"
+fi
 base_url="http://127.0.0.1:$port"
 
-"$BOOTSTRAP_PYTHON_BIN" - "$base_url" <<'PYTHON'
+"${client[@]}" - "$base_url" <<'PYTHON'
 import json
 import sys
 import time
@@ -76,6 +98,65 @@ status, headers, body = request("/health", method="POST")
 assert status == 405 and body == {"error": "method not allowed"}
 assert headers["allow"] == "GET"
 PYTHON
+
+if [[ -n "${PORT_TEST:-}" ]]; then
+  # Verify that two new checks finish while the same service is running.
+  for phase in start end; do
+    if [[ "$phase" == end ]]; then
+      "$BOOTSTRAP_PYTHON_BIN" -I - "$PORT_MODE" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+import time
+
+sys.excepthook = lambda *_: print("Verification evidence unavailable", file=sys.stderr)
+runtime = Path("/run/fence/port-publishing")
+mode = sys.argv[1]
+expected = {
+    "mode": mode,
+    "sudo_status": {"block": "disabled_verified", "audit": "preserved_verified"}[mode],
+    "container_status": "preserved_unsafe" if mode == "block" else "preserved_verified",
+    "network_verification_status": "verified",
+    "critical_findings": [],
+}
+resident = json.loads((runtime / "ready.json").read_bytes())["resident_health"]["resident_pid"]
+first = None
+deadline = time.monotonic() + 35
+while time.monotonic() < deadline:
+    report = json.loads((runtime / "report.json").read_bytes())
+    health = report["resident_health"]
+    if any(report[key] != value for key, value in expected.items()) or report["protection_available"] is not False:
+        raise SystemExit("Container verification failed")
+    if health["resident_pid"] != resident or health["status"] != "healthy":
+        raise SystemExit("Container verification failed")
+    sequence = health["verification_sequence"]
+    if first is None:
+        first = sequence
+    elif sequence >= first + 2:
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("Container verification timed out")
+print("Verified two checks with the service running")
+PYTHON
+    fi
+    [[ "$(docker inspect --format '{{.State.Running}}' "$container_name")" == true ]]
+    hint=unpublished
+    if [[ "$PORT_TEST" == published ]]; then
+      # A matching command line is a diagnostic hint only. Never print it.
+      hint=unconfirmed
+      if ps -ww -C docker-proxy -o args= 2>/dev/null |
+        awk -v port="$port" '
+          $1 ~ /(^|\/)docker-proxy$/ && $2 == "-proto" && $3 == "tcp" &&
+          $6 == "-host-port" && $7 == port && $NF == "-use-listen-fd" { matches++ }
+          END { exit matches != 1 }
+        '; then
+        hint=matched
+      fi
+    fi
+    printf 'phase=%s publisher_hint=%s\n' "$phase" "$hint"
+  done
+fi
 
 logs="$(docker logs "$container_name" 2>&1)"
 if [[ "$logs" != *"request_id=acceptance-request"* ]]; then
